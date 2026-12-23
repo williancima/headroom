@@ -57,18 +57,25 @@ fn item(label: &str, on_click: impl Fn() + 'static) -> gtk::Widget {
     button.upcast()
 }
 
+fn close(popover: &glib::WeakRef<gtk::Popover>) {
+    if let Some(popover) = popover.upgrade() {
+        popover.popdown();
+    }
+}
+
 fn attach(widget: &impl IsA<gtk::Widget>, items: &[gtk::Widget]) {
     let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(2).margin_bottom(2).margin_start(2).margin_end(2).build();
     let popover = gtk::Popover::builder().child(&list).has_arrow(false).halign(gtk::Align::Start).build();
     for item in items {
         list.append(item);
-        // A pick closes the menu; the check toggles first, then the model redraws the rows.
+        // A pick closes the menu; the check toggles first, then the model redraws the rows. The items hold the
+        // popover weakly: it owns them, so a strong reference would keep every rebuilt row's menu alive forever.
         if let Some(button) = item.downcast_ref::<gtk::Button>() {
-            let popover = popover.clone();
-            button.connect_clicked(move |_| popover.popdown());
+            let popover = popover.downgrade();
+            button.connect_clicked(move |_| close(&popover));
         } else if let Some(check) = item.downcast_ref::<gtk::CheckButton>() {
-            let popover = popover.clone();
-            check.connect_toggled(move |_| popover.popdown());
+            let popover = popover.downgrade();
+            check.connect_toggled(move |_| close(&popover));
         }
     }
     popover.set_parent(widget);
@@ -83,4 +90,22 @@ fn attach(widget: &impl IsA<gtk::Widget>, items: &[gtk::Widget]) {
     widget.add_controller(gesture);
     // Rows are rebuilt on every model; a popover left parented would warn when its row is finalized.
     widget.connect_destroy(move |_| popover.unparent());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every model rebuilds the rows, so a menu that outlives its row leaks for as long as the app runs.
+    #[test]
+    fn a_menu_is_freed_with_its_row() {
+        if gtk::init().is_err() {
+            return eprintln!("skipped: GTK needs a display");
+        }
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        attach(&row, &[item("Pin", || {}), gtk::CheckButton::with_label("Unify").upcast()]);
+        let menu = row.first_child().and_downcast::<gtk::Popover>().expect("the menu is parented to the row").downgrade();
+        drop(row);
+        assert!(menu.upgrade().is_none(), "the menu outlived its row");
+    }
 }
